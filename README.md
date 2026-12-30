@@ -8,9 +8,17 @@ A read-only Windows desktop viewer for CollaNote handwriting. It draws ink from 
 
 ![CollaNote Viewer showing the Physics folder and a sample notebook with a handwritten projectile motion diagram](docs/images/notebook-library.png)
 
+## Install
+
+Download `CollaNoteViewer.exe` and open it once on Windows with .NET Framework 4.8. It installs itself for your Windows account without administrator rights, then opens. After that, search for **CollaNote Viewer** in Start. You can delete the downloaded file.
+
+The app is copied to `%LOCALAPPDATA%\CollaNoteViewer`. To remove it, close the viewer and uninstall **CollaNote Viewer** from **Settings > Apps > Installed apps**. Your notes are not touched.
+
+Windows may warn about an unknown publisher because the executable has no Authenticode certificate. Only continue if you downloaded it from this repository. You can compare its SHA-256 with the one in the release notes.
+
 ## Open a notebook
 
-Download and run `CollaNoteViewer.exe` on Windows with .NET Framework 4.8. No installer is needed. At startup it looks in `%USERPROFILE%\iCloudDrive\iCloud~CollaNote\All Notes` and opens the most recently modified notebook it finds.
+At startup the viewer looks in `%USERPROFILE%\iCloudDrive\iCloud~CollaNote\All Notes` and opens the most recently modified notebook it finds.
 
 - **Open folder** selects a library or a single `.cnote` folder. When the library has subfolders, the sidebar shows a **Folders** section.
 - Select a folder to list its notebooks, including those in subfolders. Use the arrow beside a folder to expand it. Select a note below to open it. Empty folders stay visible with a count of zero.
@@ -48,7 +56,7 @@ The viewer supports white paper and approximates the `Gray Squarecross S` grid. 
 
 ## App updates
 
-The viewer checks for new stable releases on launch and once per day. Use **Check for updates** in the sidebar for a manual check. It fetches release information from GitHub without sending note files or names. A verified update is stored under `%LOCALAPPDATA%\CollaNoteViewer\Updates` and starts automatically next time you open the original executable. If a download fails, the current version remains available.
+The viewer checks for new stable releases on launch and once per day. Use **Check for updates** in the sidebar for a manual check. It fetches release information from GitHub without sending note files or names. A verified update is stored under `%LOCALAPPDATA%\CollaNoteViewer\Updates` and starts automatically next time you open the viewer. It then replaces the installed copy. If a download fails, the current version remains available.
 
 Updates come from [this repository’s GitHub Releases](https://github.com/FranciscoPorto-dev/collanote-viewer/releases). The app verifies the executable against a detached RSA signature and checks its assembly version. This is separate from Windows Authenticode signing.
 
@@ -61,7 +69,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 .\build\CollaNoteViewer.exe
 ```
 
-The executable includes the UI and icon. Copy it anywhere to run it. Tests generate temporary notebooks and exercise the reader and WPF controls. Optionally add `-Sample "C:\path\to\example.cnote"` to test a handwritten note and save a local screenshot in `build\preview.png`. The build directory is ignored by Git.
+The executable includes the UI and icon. Running a build with a higher version than your installed copy installs it, as a download would. Tests generate temporary notebooks and exercise the reader, WPF controls, updates and installation in temporary locations. Optionally add `-Sample "C:\path\to\example.cnote"` to test a handwritten note and save a local screenshot in `build\preview.png`. The build directory is ignored by Git.
 
 ## Contributing
 

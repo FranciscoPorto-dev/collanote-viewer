@@ -121,6 +121,47 @@ namespace CollaViewer
             }
         }
 
+        static void TestInstall(string temp)
+        {
+            string source = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            string download = Path.Combine(temp, "Download.exe"), home = Path.Combine(temp, "Ghi chú 手書き", "App");
+            string programs = Path.Combine(temp, "Start"), key = @"Software\CollaNoteViewer.Tests." + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(programs);
+            File.Copy(source, download);
+            File.WriteAllText(Path.Combine(temp, "note"), "keep");
+            var install = new Install(download, home, programs, key);
+            try
+            {
+                Check(install.Ensure() && File.ReadAllBytes(install.Target).SequenceEqual(File.ReadAllBytes(source)), "Download installed");
+                Check(!install.Ensure(), "Same version is not reinstalled");
+                File.Delete(download);
+                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+                Check((string)shell.NameSpace(programs).ParseName(Path.GetFileName(install.Shortcut)).GetLink.Path == install.Target && File.Exists(install.Target),
+                    "Start shortcut opens the installed copy after the download is deleted");
+                using (var entry = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key))
+                    Check((string)entry.GetValue("UninstallString") == "\"" + install.Target + "\" --uninstall", "Listed in Installed apps");
+
+                File.Delete(install.Shortcut);
+                Check(!new Install(install.Target, home, programs, key).Ensure() && !File.Exists(install.Shortcut), "Removed shortcut stays removed on normal launches");
+
+                // Stand in for an older launcher that is still open: a running image can be renamed, not overwritten.
+                File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), install.Target, true);
+                using (var running = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(install.Target, "-n 30 127.0.0.1") {
+                    UseShellExecute = false, CreateNoWindow = true }))
+                {
+                    try { Check(new Install(source, home, programs, key).Ensure(), "Running older version replaced"); }
+                    finally { running.Kill(); running.WaitForExit(); }
+                }
+                Check(File.ReadAllBytes(install.Target).SequenceEqual(File.ReadAllBytes(source)) && File.Exists(install.Shortcut), "Replacement is complete");
+
+                Directory.CreateDirectory(Path.Combine(home, "Updates", "1.0.0"));
+                install.Remove();
+                using (var entry = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key))
+                    Check(entry == null && !Directory.Exists(home) && !File.Exists(install.Shortcut) && File.Exists(Path.Combine(temp, "note")), "Uninstall removes only the app");
+            }
+            finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key, false); }
+        }
+
         static void Click(Window window, string name)
         {
             var button = (Button)window.FindName(name);
@@ -387,6 +428,7 @@ namespace CollaViewer
                 {
                     string note = TestFiles(temp);
                     await TestUpdates(temp);
+                    TestInstall(Directory.CreateDirectory(Path.Combine(temp, "Install")).FullName);
                     await TestLiveUpdates(temp, note);
                     await TestWindow(note, false);
                     await TestFolders(Path.Combine(temp, "Folders"));

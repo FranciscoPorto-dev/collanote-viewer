@@ -568,8 +568,14 @@ namespace CollaViewer
         [STAThread]
         static void Main(string[] args)
         {
+            var install = Install.ForUser();
+            if (args.Length == 1 && args[0] == "--uninstall")
+            {
+                install.Uninstall();
+                return;
+            }
             var updates = Updates.ForUser();
-            if (updates.Launch(args)) return;
+            if (updates.Launch(args) || install.Start(args)) return;
             var app = new Application();
             var viewer = new Viewer(args.Length == 0 ? null : args[0]);
             viewer.EnableUpdates(updates);
