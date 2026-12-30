@@ -1,0 +1,12 @@
+/build/
+*.cnote
+*.cpage
+*.cdat
+*.cnm
+*.goodnotes
+*.pfx
+*.p12
+*.key
+*.pem
+.env
+.env.*
