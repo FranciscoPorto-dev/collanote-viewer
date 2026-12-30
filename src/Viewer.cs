@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -21,12 +20,14 @@ namespace CollaViewer
         readonly PaperView paper = new PaperView();
         readonly ScrollViewer viewport;
         readonly ListBox list;
+        readonly TreeView folders;
         readonly TextBox search;
         LibraryMonitor monitor;
         string version;
         bool scanning, loading, retrying;
         DateTime? missingSince;
-        List<Note> notes = new List<Note>();
+        NoteLibrary library = new NoteLibrary();
+        string folderPath = "";
         string root;
         string active;
         int currentPage { get { return paper.Current; } }
@@ -58,6 +59,15 @@ namespace CollaViewer
                 Window.Icon = icon.Frames.Last();
             }
             list = Get<ListBox>("Notes");
+            folders = Get<TreeView>("Folders");
+            folders.SelectedItemChanged += delegate
+            {
+                var folder = folders.SelectedItem as NoteFolder;
+                if (updating || folder == null || folder.RelativePath == folderPath) return;
+                folderPath = folder.RelativePath;
+                Filter();
+            };
+            Window.SizeChanged += delegate { folders.MaxHeight = Math.Max(72, Math.Min(260, (Window.ActualHeight - 360) * .48)); };
             search = Get<TextBox>("Search");
             viewport = Get<ScrollViewer>("Viewport");
             Get<Border>("Paper").Child = paper;
@@ -162,7 +172,10 @@ namespace CollaViewer
             updating = true;
             search.Clear();
             list.ItemsSource = null;
-            notes.Clear();
+            folderPath = "";
+            library = new NoteLibrary();
+            folders.ItemsSource = null;
+            Show("FolderPane", false);
             updating = false;
             Text("TitleText", "Your notes");
             bool hasCloud = Directory.Exists(cloud);
@@ -220,7 +233,7 @@ namespace CollaViewer
             {
                 string observed = null;
                 var found = await Task.Run(() => {
-                    var items = Note.Discover(source);
+                    var items = NoteLibrary.Discover(source);
                     if (automatic && selected != null && !force)
                         observed = LibraryMonitor.Version(selected);
                     return items;
@@ -231,22 +244,27 @@ namespace CollaViewer
                     monitor.Schedule(force);
                     return;
                 }
-                if (automatic && pageCount > 0 && !found.Any(n => n.PathName == selected) && TemporarilyMissing())
+                if (automatic && pageCount > 0 && !found.Notes.Any(n => n.PathName == selected) && TemporarilyMissing())
                 {
                     Retry("Waiting for the notebook to reappear.");
                     return;
                 }
                 bool reload = force || retrying || paper.NeedsRetry || observed != version;
-                bool changed = notes.Count != found.Count || !notes.Zip(found,
-                    (a, b) => a.PathName == b.PathName && a.Modified == b.Modified).All(equal => equal);
-                if (automatic && !changed)
+                bool sameFolders = library.SameFolders(found);
+                if (automatic && sameFolders && library.SameNotes(found))
                 {
                     var note = list.SelectedItem as Note;
                     if (reload && note != null) Read(note, currentPage, true);
                     else if (note == null && retrying) Live("Watching folder");
                     return;
                 }
-                notes = found;
+                if (sameFolders)
+                {
+                    // Keep the tree's keyboard focus and scroll offset during ink saves.
+                    library.Notes.Clear();
+                    library.Notes.AddRange(found.Notes);
+                }
+                else UpdateFolders(found);
                 Filter(reload);
             }
             catch (Exception ex)
@@ -258,25 +276,53 @@ namespace CollaViewer
             finally { if (id == scanId) scanning = false; }
         }
 
+        void UpdateFolders(NoteLibrary found)
+        {
+            // An iCloud refresh can replace the whole tree. Preserve the user's
+            // location and fall back to the nearest surviving parent on deletion.
+            foreach (var folder in found.Folders.Values)
+            {
+                NoteFolder previous;
+                if (library.Folders.TryGetValue(folder.RelativePath, out previous))
+                    folder.IsExpanded = previous.IsExpanded;
+            }
+            while (!found.Folders.ContainsKey(folderPath))
+                folderPath = Path.GetDirectoryName(folderPath) ?? "";
+            folderPath = found.Folders[folderPath].RelativePath;
+            found.Folders[folderPath].IsSelected = true;
+            updating = true;
+            library = found;
+            folders.ItemsSource = found.Roots;
+            Show("FolderPane", found.Roots.Count > 1);
+            updating = false;
+        }
+
         void Filter(bool reload = false)
         {
             string query = search.Text.Trim();
-            var matches = notes.Where(n => n.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
+            var folder = library.Folders[folderPath];
+            var matches = library.Notes.Where(n => folder.Contains(n) &&
+                n.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
             var selection = matches.FirstOrDefault(n => n.PathName == active) ?? matches.FirstOrDefault();
             updating = true;
             list.ItemsSource = matches;
             list.SelectedItem = selection;
             updating = false;
             Text("Count", "NOTES    " + matches.Count);
+            Get<TextBlock>("Count").ToolTip = folderPath == "" ? root : Path.Combine(root, folderPath);
+            Text("Placeholder", folderPath == "" ? "Search notes" : "Search this folder");
             Show("NoNotes", matches.Count == 0);
             if (selection == null)
             {
                 Live("Watching folder");
-                bool empty = notes.Count == 0;
+                active = null;
+                if (monitor != null) monitor.ActivePath = null;
+                bool empty = query.Length == 0;
                 Text("NoNotes", empty ? "No notes in this folder" : "No results");
-                Text("TitleText", "Your notes");
-                Message(empty ? "No notebooks found" : "No matching notes",
-                    empty ? "Open a folder containing .cnote notebooks, or drop a note here." : "Try a different search.");
+                Text("TitleText", folder.Name);
+                Get<TextBlock>("TitleText").ToolTip = null;
+                Message(empty ? "No notebooks in this folder" : "No matching notes",
+                    empty ? "Notes will appear here when they sync." : "Try a different search or select All notes.");
                 return;
             }
             list.ScrollIntoView(selection);

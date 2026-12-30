@@ -61,7 +61,61 @@
             <Setter Property="Margin" Value="8,0"/>
             <Setter Property="Background" Value="{StaticResource Rule}"/>
         </Style>
+        <Style TargetType="TreeViewItem">
+            <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
+            <Setter Property="Foreground" Value="#354862"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TreeViewItem">
+                        <StackPanel>
+                            <Border Name="Row" Background="Transparent" CornerRadius="7" Height="36" Cursor="Hand">
+                                <DockPanel Margin="2,0,12,0">
+                                    <ToggleButton Name="Arrow" Width="22" Focusable="False"
+                                                  IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                        <ToggleButton.Template>
+                                            <ControlTemplate TargetType="ToggleButton">
+                                                <Grid Background="Transparent">
+                                                    <Path Name="Chevron" Data="M0,0 L4,4 L0,8" Stroke="#64748B" StrokeThickness="1.5"
+                                                          VerticalAlignment="Center" HorizontalAlignment="Center" RenderTransformOrigin=".5,.5"/>
+                                                </Grid>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsChecked" Value="True">
+                                                        <Setter TargetName="Chevron" Property="RenderTransform">
+                                                            <Setter.Value><RotateTransform Angle="90"/></Setter.Value>
+                                                        </Setter>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </ToggleButton.Template>
+                                    </ToggleButton>
+                                    <ContentPresenter x:Name="PART_Header" ContentSource="Header" VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </Border>
+                            <ItemsPresenter Name="Children" Margin="14,0,0,0"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="HasItems" Value="False">
+                                <Setter TargetName="Arrow" Property="Visibility" Value="Hidden"/>
+                            </Trigger>
+                            <Trigger Property="IsExpanded" Value="False">
+                                <Setter TargetName="Children" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                            <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="#EFF2F7"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="#E2EEFF"/>
+                                <Setter Property="Foreground" Value="#1156B4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style TargetType="ListBoxItem">
+            <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Margin" Value="0,2"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -112,7 +166,7 @@
                             </StackPanel>
                         </Button>
                     </DockPanel>
-                    <Border Background="White" CornerRadius="6" BorderBrush="#D9DFE9" BorderThickness="1" Margin="0,12,0,20">
+                    <Border Background="White" CornerRadius="6" BorderBrush="#D9DFE9" BorderThickness="1" Margin="0,12,0,12">
                         <DockPanel Margin="10,0" Height="35">
                             <TextBlock Style="{StaticResource Glyph}" Foreground="{StaticResource Muted}" Text="&#xE721;" Margin="0,0,9,0" FontSize="14"/>
                             <Grid>
@@ -123,6 +177,31 @@
                             </Grid>
                         </DockPanel>
                     </Border>
+                    <StackPanel Name="FolderPane" Visibility="Collapsed" Margin="-8,0,-8,8">
+                        <TextBlock Text="FOLDERS" FontWeight="SemiBold" FontSize="12" Margin="8,4,0,6"
+                                   Foreground="{StaticResource Muted}"/>
+                        <TreeView Name="Folders" BorderThickness="0" Background="Transparent" MaxHeight="210"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <TreeView.ItemTemplate>
+                                <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                                    <DockPanel ToolTip="{Binding RelativePath}">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" FontSize="12"
+                                                   Foreground="{StaticResource Muted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        <Path Name="FolderIcon" Data="M1,3 H7 L9,5 H17 V15 H1 Z" StrokeThickness="1.4"
+                                              StrokeLineJoin="Round" Stroke="{StaticResource Blue}" Fill="#C9E2FF"
+                                              Width="18" Height="18" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                    <HierarchicalDataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding RelativePath}" Value="">
+                                            <Setter TargetName="FolderIcon" Property="Data" Value="M2,2 H16 V16 H2 Z M6,2 V16 M9,6 H13 M9,9 H13"/>
+                                        </DataTrigger>
+                                    </HierarchicalDataTemplate.Triggers>
+                                </HierarchicalDataTemplate>
+                            </TreeView.ItemTemplate>
+                        </TreeView>
+                        <Border Height="1" Background="{StaticResource Rule}" Margin="8,10,8,0"/>
+                    </StackPanel>
                     <DockPanel>
                         <Button Name="Refresh" DockPanel.Dock="Right" Height="28" MinWidth="28" Padding="5,0" ToolTip="Refresh notes (F5)">
                             <TextBlock Style="{StaticResource Glyph}" FontSize="14" Text="&#xE72C;"/>
