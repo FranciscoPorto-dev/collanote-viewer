@@ -14,6 +14,7 @@ namespace CollaViewer
     sealed class Note
     {
         public string PathName { get; private set; }
+        public string Folder { get; private set; }
         public string Name { get; private set; }
         public DateTime Modified { get; private set; }
         public string Details { get; private set; }
@@ -21,6 +22,7 @@ namespace CollaViewer
         public Note(string path, string folder = "")
         {
             PathName = path;
+            Folder = folder;
             Name = Path.GetFileNameWithoutExtension(path);
             Modified = File.GetLastWriteTime(path);
             Details = (folder.Length == 0 ? "" : folder + "   ·   ") + Modified.ToString("d MMM yyyy");
@@ -31,30 +33,92 @@ namespace CollaViewer
             return path.EndsWith(".cnote", StringComparison.OrdinalIgnoreCase) ||
                 File.Exists(Path.Combine(path, "basenote.cdat"));
         }
+    }
 
-        public static List<Note> Discover(string root)
+    sealed class NoteFolder
+    {
+        public string RelativePath { get; private set; }
+        public string Name { get { return RelativePath == "" ? "All notes" : Path.GetFileName(RelativePath); } }
+        public List<NoteFolder> Children { get; private set; }
+        public int Count { get; set; }
+        public bool IsExpanded { get; set; }
+        public bool IsSelected { get; set; }
+
+        public NoteFolder(string relativePath)
         {
-            var results = new List<Note>();
-            if (File.Exists(root) || IsPackage(root))
-                results.Add(new Note(root));
-            else
-                Scan(root, "", results, 0);
-            return results.OrderByDescending(n => n.Modified).ThenBy(n => n.Name).ToList();
+            RelativePath = relativePath;
+            Children = new List<NoteFolder>();
         }
 
-        static void Scan(string dir, string folder, List<Note> notes, int depth)
+        public bool Contains(Note note)
+        {
+            return RelativePath == "" || note.Folder == RelativePath ||
+                note.Folder.StartsWith(RelativePath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    sealed class NoteLibrary
+    {
+        public readonly List<Note> Notes = new List<Note>();
+        public readonly List<NoteFolder> Roots = new List<NoteFolder>();
+        public readonly Dictionary<string, NoteFolder> Folders =
+            new Dictionary<string, NoteFolder>(StringComparer.OrdinalIgnoreCase);
+
+        public NoteLibrary()
+        {
+            var all = new NoteFolder("");
+            Roots.Add(all);
+            Folders.Add("", all);
+        }
+
+        public static NoteLibrary Discover(string root)
+        {
+            var library = new NoteLibrary();
+            if (File.Exists(root) || Note.IsPackage(root))
+                library.Notes.Add(new Note(root));
+            else
+                library.Scan(root, "", library.Roots, 0);
+            library.Roots[0].Count = library.Notes.Count;
+            library.Notes.Sort((a, b) => a.Modified == b.Modified
+                ? StringComparer.CurrentCultureIgnoreCase.Compare(a.Name, b.Name) : b.Modified.CompareTo(a.Modified));
+            return library;
+        }
+
+        public bool SameFolders(NoteLibrary other)
+        {
+            return Folders.Count == other.Folders.Count && Folders.Values.All(folder =>
+            {
+                NoteFolder existing;
+                return other.Folders.TryGetValue(folder.RelativePath, out existing) &&
+                    existing.RelativePath == folder.RelativePath && existing.Count == folder.Count;
+            });
+        }
+
+        public bool SameNotes(NoteLibrary other)
+        {
+            return Notes.Count == other.Notes.Count && Notes.Zip(other.Notes,
+                    (a, b) => a.PathName == b.PathName && a.Modified == b.Modified).All(equal => equal);
+        }
+
+        void Scan(string dir, string folder, List<NoteFolder> children, int depth)
         {
             if (depth > 20) return;
-            foreach (var item in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+            foreach (var item in new DirectoryInfo(dir).EnumerateFileSystemInfos()
+                .OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase))
             {
                 if ((item.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
                 if (item.Extension.Equals(".cnote", StringComparison.OrdinalIgnoreCase))
-                    notes.Add(new Note(item.FullName, folder));
+                    Notes.Add(new Note(item.FullName, folder));
                 else if (item is DirectoryInfo)
                 {
-                    try { Scan(item.FullName, Path.Combine(folder, item.Name), notes, depth + 1); }
+                    var child = new NoteFolder(Path.Combine(folder, item.Name));
+                    children.Add(child);
+                    Folders.Add(child.RelativePath, child);
+                    int start = Notes.Count;
+                    try { Scan(item.FullName, child.RelativePath, child.Children, depth + 1); }
                     catch (UnauthorizedAccessException) { }
                     catch (IOException) { }
+                    child.Count = Notes.Count - start;
                 }
             }
         }

@@ -10,7 +10,9 @@ A read-only Windows desktop viewer for CollaNote handwriting. It draws ink from 
 
 Download and run `CollaNoteViewer.exe` on Windows with .NET Framework 4.8. No installer is needed. At startup it looks in `%USERPROFILE%\iCloudDrive\iCloud~CollaNote\All Notes` and opens the most recently modified notebook it finds.
 
-- **Open folder** selects a library or a single `.cnote` folder. Search filters notebook names across subfolders.
+- **Open folder** selects a library or a single `.cnote` folder. When the library has subfolders, the sidebar shows a **Folders** section.
+- Select a folder to list its notebooks, including those in subfolders. Use the arrow beside a folder to expand it. Select a note below to open it. Empty folders stay visible with a count of zero.
+- Search filters notebook names within the selected folder. Choose **All notes** to search the entire library.
 - **Open file** selects a `.cpage`, a notebook's `basenote.cdat` or `manifest.cnm`, or a ZIP containing one notebook. You can also drag a notebook onto the window or pass its path on the command line.
 - **Fit page** opens the whole sheet at its saved proportions. **Fit ink** zooms to the handwriting. Use the width button to fill the window horizontally. Drag the paper to pan.
 - Scroll vertically with the mouse wheel, trackpad or a drag to move between sheets. The page counter follows the viewport. The viewer loads visible sheets and their immediate neighbors.

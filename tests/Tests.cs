@@ -50,7 +50,7 @@ namespace CollaViewer
             File.WriteAllText(Path.Combine(note, "basenote.cdat"), "{\"size\":[600,800]}");
             File.WriteAllText(Path.Combine(note, "10.cpage"), "{\"strokeCountBeforeSaving\":0,\"attachments\":[{}]}");
             File.WriteAllText(Path.Combine(note, "2.cpage"), SamplePage());
-            Check(Note.Discover(temp).Single().PathName == note, "Nested library");
+            Check(NoteLibrary.Discover(temp).Notes.Single().PathName == note, "Nested library");
             var page = Notebook.Load(note, 0);
             Check(page.Paper == new Size(600, 800) && page.Total == 2 && page.Ink.Count == 2, "Numeric order, paper size, line and dot");
             var line = (GeometryDrawing)page.Ink.Lines.Children[0];
@@ -136,6 +136,76 @@ namespace CollaViewer
                 await Task.Delay(50);
             }
             throw new Exception("Timed out waiting for viewer");
+        }
+
+        static TreeViewItem FolderItem(ItemsControl parent, string name)
+        {
+            parent.UpdateLayout();
+            var folder = parent.Items.Cast<NoteFolder>().Single(item => item.Name == name);
+            return (TreeViewItem)parent.ItemContainerGenerator.ContainerFromItem(folder);
+        }
+
+        static void AddNote(string parent, string name, float x)
+        {
+            string note = Path.Combine(parent, name + ".cnote");
+            Directory.CreateDirectory(note);
+            File.WriteAllText(Path.Combine(note, "0.cpage"), SamplePage(x));
+        }
+
+        static async Task TestFolders(string root)
+        {
+            string nested = Path.Combine(root, "Math", "Calculus");
+            string empty = Path.Combine(root, "Empty");
+            Directory.CreateDirectory(empty);
+            File.WriteAllText(Path.Combine(empty, "cover.png"), "");
+            AddNote(nested, "Week 1", 410);
+            AddNote(nested, "Week 2", 510);
+            AddNote(Path.Combine(root, "Maths"), "Week 1", 450);
+            AddNote(root, "Index", 380);
+            var win = new Viewer(root).Window;
+            win.WindowStartupLocation = WindowStartupLocation.Manual;
+            win.Left = -20000;
+            win.ShowInTaskbar = false;
+            win.ShowActivated = false;
+            win.Show();
+            try
+            {
+                var tree = (TreeView)win.FindName("Folders");
+                var notes = (ListBox)win.FindName("Notes");
+                var paper = (PaperView)((Border)win.FindName("Paper")).Child;
+                await WaitFor(() => tree.SelectedItem != null && paper.Page != null);
+                Check(tree.Items.Count == 4 && notes.Items.Count == 4, "All notes includes root and nested notebooks");
+                var math = FolderItem(tree, "Math");
+                math.IsSelected = true;
+                Check(notes.Items.Count == 2 && ((NoteFolder)tree.SelectedItem).Count == 2, "Folder excludes siblings with similar names");
+                math.IsExpanded = true;
+                FolderItem(math, "Calculus").IsSelected = true;
+                var search = (TextBox)win.FindName("Search");
+                search.Text = "week 1";
+                Check(notes.Items.Count == 1, "Search stays within the selected folder");
+                search.Clear();
+                notes.SelectedItem = notes.Items.Cast<Note>().Single(n => n.Name == "Week 2");
+                await WaitFor(() => paper.Page != null && paper.Page.Ink.Lines.Bounds.Right > 500);
+                Check(paper.Page.SourceName.StartsWith(nested), "Opens selected nested notebook");
+                Directory.CreateDirectory(Path.Combine(root, "New"));
+                await WaitFor(() => tree.Items.Count == 5);
+                Check(FolderItem(tree, "Math").IsExpanded && tree.SelectedItem != null &&
+                    ((NoteFolder)tree.SelectedItem).Name == "Calculus" && ((Note)notes.SelectedItem).Name == "Week 2",
+                    "Folder-only sync preserves expansion, selection and open note");
+                FolderItem(tree, "Empty").IsSelected = true;
+                Check(notes.Items.Count == 0 && paper.Page == null, "Cover-only folder remains visible and empty");
+                AddNote(empty, "New arrival", 530);
+                await WaitFor(() => notes.Items.Count == 1 && paper.Page != null);
+                Check(((Note)notes.SelectedItem).Name == "New arrival", "First synced notebook appears in selected folder");
+                FolderItem(tree, "All notes").IsSelected = true;
+                Check(notes.Items.Count == 5, "Return to the complete library");
+                FolderItem(tree, "New").IsSelected = true;
+                Directory.Delete(Path.Combine(root, "New"));
+                await WaitFor(() => tree.Items.Count == 4 && tree.SelectedItem != null);
+                Check(((NoteFolder)tree.SelectedItem).RelativePath == "" && notes.Items.Count == 5,
+                    "Removing the selected empty folder returns to All notes");
+            }
+            finally { win.Close(); }
         }
 
         static async Task TestLiveUpdates(string library, string note)
@@ -319,6 +389,7 @@ namespace CollaViewer
                     await TestUpdates(temp);
                     await TestLiveUpdates(temp, note);
                     await TestWindow(note, false);
+                    await TestFolders(Path.Combine(temp, "Folders"));
                     if (args.Length != 0 && !string.IsNullOrEmpty(args[0])) await TestWindow(args[0], true);
                     app.Shutdown(0);
                 }
