@@ -6,6 +6,8 @@ A read-only Windows desktop viewer for CollaNote handwriting. It draws ink from 
 
 [Download the Windows app](https://github.com/FranciscoPorto-dev/collanote-viewer/releases/latest/download/CollaNoteViewer.exe) · [Release notes](https://github.com/FranciscoPorto-dev/collanote-viewer/releases/latest) · [MIT license](LICENSE)
 
+![CollaNote Viewer showing the Physics folder and a sample notebook with a handwritten projectile motion diagram](docs/images/notebook-library.png)
+
 ## Open a notebook
 
 Download and run `CollaNoteViewer.exe` on Windows with .NET Framework 4.8. No installer is needed. At startup it looks in `%USERPROFILE%\iCloudDrive\iCloud~CollaNote\All Notes` and opens the most recently modified notebook it finds.
@@ -17,6 +19,10 @@ Download and run `CollaNoteViewer.exe` on Windows with .NET Framework 4.8. No in
 - **Fit page** opens the whole sheet at its saved proportions. **Fit ink** zooms to the handwriting. Use the width button to fill the window horizontally. Drag the paper to pan.
 - Scroll vertically with the mouse wheel, trackpad or a drag to move between sheets. The page counter follows the viewport. The viewer loads visible sheets and their immediate neighbors.
 - Leave the notebook open while writing on your iPad. The viewer refreshes visible pages when iCloud for Windows delivers changes. New pages appear in the same scrolling view.
+
+Press **Ctrl+B** to hide the sidebar while reading. The page counter follows you as you scroll between sheets.
+
+![The same sample notebook scrolled between two pages with the sidebar hidden and velocity graphs visible](docs/images/continuous-scroll.png)
 
 ## Live updates
 
