@@ -137,10 +137,15 @@ namespace CollaViewer
             return false;
         }
 
-        public bool Launch(string[] args)
+        public static string Arguments(string[] args)
         {
             string path = args.Length == 0 ? "" : Path.GetFullPath(args[0]);
-            string arguments = path.Length == 0 ? "" : "\"" + path + (path.EndsWith("\\") ? "\\" : "") + "\"";
+            return path.Length == 0 ? "" : "\"" + path + (path.EndsWith("\\") ? "\\" : "") + "\"";
+        }
+
+        public bool Launch(string[] args)
+        {
+            string arguments = Arguments(args);
             return UseNewer(exe => Process.Start(new ProcessStartInfo(exe, arguments) { UseShellExecute = false }) != null);
         }
     }
