@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -7,25 +8,47 @@ using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows;
+using System.Windows.Media;
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
 namespace CollaViewer
 {
-    sealed class Note
+    sealed class Note : INotifyPropertyChanged
     {
+        string when;
+        public event PropertyChangedEventHandler PropertyChanged;
         public string PathName { get; private set; }
         public string Folder { get; private set; }
         public string Name { get; private set; }
         public DateTime Modified { get; private set; }
-        public string Details { get; private set; }
+        public string Details
+        {
+            get
+            {
+                int pages = NotePreview.Get(this).Pages;
+                return when + (pages == 0 ? "" : "   ·   " + pages + (pages == 1 ? " page" : " pages")) +
+                    (Folder.Length == 0 ? "" : "   ·   " + Path.GetFileName(Folder));
+            }
+        }
+        public ImageSource Preview { get { return NotePreview.Get(this).Image; } }
+
+        public void PreviewReady()
+        {
+            if (PropertyChanged == null) return;
+            PropertyChanged(this, new PropertyChangedEventArgs("Preview"));
+            PropertyChanged(this, new PropertyChangedEventArgs("Details"));
+        }
 
         public Note(string path, string folder = "")
         {
             PathName = path;
             Folder = folder;
             Name = Path.GetFileNameWithoutExtension(path);
-            Modified = File.GetLastWriteTime(path);
-            Details = (folder.Length == 0 ? "" : folder + "   ·   ") + Modified.ToString("d MMM yyyy");
+            // The iPad rewrites this file on every save. Folder dates can lag behind.
+            string meta = Path.Combine(path, "basenote.cdat");
+            Modified = File.GetLastWriteTime(File.Exists(meta) ? meta : path);
+            var age = DateTime.Today - Modified.Date;
+            when = age.Days == 0 ? "Today " + Modified.ToString("t") : age.Days == 1 ? "Yesterday" : Modified.ToString("d MMM yyyy");
         }
 
         public static bool IsPackage(string path)
@@ -131,6 +154,7 @@ namespace CollaViewer
         public int Total;
         public string SourceName;
         public string Template;
+        public PdfSource Pdf;
         public Ink Ink = new Ink();
         public string Warning;
         public string Error;
@@ -140,8 +164,9 @@ namespace CollaViewer
     static class Notebook
     {
         const int Limit = 64 * 1024 * 1024;
+        const int PdfLimit = 256 * 1024 * 1024;
 
-        static Json Parse(Stream stream)
+        static byte[] Bytes(Stream stream, int limit)
         {
             using (stream)
             using (var buffer = new MemoryStream())
@@ -150,15 +175,21 @@ namespace CollaViewer
                 int read;
                 while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
                 {
-                    if (buffer.Length + read > Limit) throw new InvalidDataException("A note component exceeds 64 MB.");
+                    if (buffer.Length + read > limit)
+                        throw new InvalidDataException("A note component exceeds " + limit / 1048576 + " MB.");
                     buffer.Write(chunk, 0, read);
                 }
-                var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length).TrimStart('\ufeff');
-                var json = new JavaScriptSerializer { MaxJsonLength = Limit, RecursionLimit = 64 };
-                var result = json.DeserializeObject(text) as Json;
-                if (result == null) throw new InvalidDataException("Unrecognized page data.");
-                return result;
+                return buffer.ToArray();
             }
+        }
+
+        static Json Parse(Stream stream)
+        {
+            var text = Encoding.UTF8.GetString(Bytes(stream, Limit)).TrimStart('\ufeff');
+            var json = new JavaScriptSerializer { MaxJsonLength = Limit, RecursionLimit = 64 };
+            var result = json.DeserializeObject(text) as Json;
+            if (result == null) throw new InvalidDataException("Unrecognized page data.");
+            return result;
         }
 
         static object[] ArrayValue(Json json, string key)
@@ -186,7 +217,8 @@ namespace CollaViewer
             if (path.EndsWith(".cpage", StringComparison.OrdinalIgnoreCase))
             {
                 var meta = Path.Combine(Path.GetDirectoryName(path), "basenote.cdat");
-                return Read(File.Exists(meta) ? new[] { path, meta } : new[] { path }, Open, 0);
+                var siblings = Directory.GetFiles(Path.GetDirectoryName(path), "*.pdf");
+                return Read((File.Exists(meta) ? new[] { path, meta } : new[] { path }).Concat(siblings), Open, 0);
             }
             using (var stream = Open(path))
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
@@ -196,7 +228,18 @@ namespace CollaViewer
                 var meta = files.FirstOrDefault(x => IsMeta(x));
                 if (meta != null)
                     files.RemoveAll(x => Path.GetDirectoryName(x) != Path.GetDirectoryName(meta));
-                return Read(files, x => zip.GetEntry(x).Open(), index);
+                var result = Read(files, x => zip.GetEntry(x).Open(), index, Stamp(path) + "|");
+                if (result.Pdf != null)
+                {
+                    // The archive closes after this read, so reopen it if the PDF is needed.
+                    string entry = result.Pdf.Key.Substring(result.Pdf.Key.LastIndexOf('|') + 1);
+                    result.Pdf = new PdfSource(result.Pdf.Key, result.Pdf.Page, () => {
+                        using (var again = Open(path))
+                        using (var archive = new ZipArchive(again, ZipArchiveMode.Read))
+                            return Bytes(archive.GetEntry(entry).Open(), PdfLimit);
+                    });
+                }
+                return result;
             }
         }
 
@@ -205,7 +248,39 @@ namespace CollaViewer
             return Path.GetFileName(path).Equals("basenote.cdat", StringComparison.OrdinalIgnoreCase);
         }
 
-        static NotebookPage Read(IEnumerable<string> files, Func<string, Stream> open, int requested)
+        static string Stamp(string path)
+        {
+            var info = new FileInfo(path);
+            return path + ":" + info.Length + ":" + info.LastWriteTimeUtc.Ticks;
+        }
+
+        // Pages created from a PDF name the file by index. Older notes may embed it instead.
+        static PdfSource FindPdf(IEnumerable<string> files, Func<string, Stream> open, Json meta, Json page, string archive)
+        {
+            object value, number;
+            if (!page.TryGetValue("pdfPointer", out value) || !(value is Json)) return null;
+            var pointer = (Json)value;
+            int index = pointer.TryGetValue("pdfIndex", out number) ? Convert.ToInt32(number) : 0;
+            int pageIndex = pointer.TryGetValue("pageIndex", out number) ? Convert.ToInt32(number) : 0;
+            string path = files.FirstOrDefault(x => x.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) && PageNo(x) == index);
+            if (path != null)
+                return new PdfSource(archive == null ? Stamp(path) : archive + path, pageIndex, () => Bytes(open(path), PdfLimit));
+            var embedded = ArrayValue(meta, "importedPdfDatas");
+            string data = index >= 0 && index < embedded.Length ? embedded[index] as string : null;
+            if (data != null && data.StartsWith("JVBERi"))
+                return new PdfSource("embedded:" + data.Length + ":" + data.GetHashCode(), pageIndex, () => Convert.FromBase64String(data));
+            throw new FileNotFoundException();
+        }
+
+        // The notebook's own small cover image, shown in the sidebar.
+        public static byte[] Cover(string path)
+        {
+            object image;
+            return Parse(Open(Path.Combine(path, "basenote.cdat"))).TryGetValue("thumbnail", out image) && image is string
+                ? Convert.FromBase64String((string)image) : null;
+        }
+
+        static NotebookPage Read(IEnumerable<string> files, Func<string, Stream> open, int requested, string archive = null)
         {
             var result = new NotebookPage();
             var metaPath = files.FirstOrDefault(IsMeta);
@@ -232,6 +307,12 @@ namespace CollaViewer
             {
                 var page = pages.Count > 0 ? Parse(open(pages[result.Index])) : inline[result.Index] as Json;
                 ReadPage(result, meta, page);
+                try { result.Pdf = FindPdf(files, open, meta, page, archive); }
+                catch (FileNotFoundException)
+                {
+                    result.Warning = "The PDF behind this page hasn’t synced to this PC yet." +
+                        (result.Warning == null ? "" : " " + result.Warning);
+                }
             }
             catch (Exception ex)
             {
@@ -253,7 +334,6 @@ namespace CollaViewer
             }
             result.Ink.Lines.Freeze();
             var warnings = new List<string>();
-            if (ArrayValue(meta, "importedPdfDatas").Length > 0) warnings.Add("PDF backgrounds");
             if (ArrayValue(page, "attachments").Length > 0) warnings.Add("attachments");
             object count;
             if (page.TryGetValue("strokeCountBeforeSaving", out count) && Convert.ToInt32(count) > result.Ink.Count)

@@ -8,10 +8,11 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace CollaViewer
 {
-    sealed class Viewer
+    sealed partial class Viewer
     {
         enum Fit { Ink, Page, Width, Manual }
         Fit mode = Fit.Page;
@@ -37,6 +38,8 @@ namespace CollaViewer
         bool updating;
         Point? drag;
         double dragX, dragY;
+        readonly Settings settings;
+        readonly PageStrip strip;
         public readonly Window Window;
 
         T Get<T>(string id) where T : FrameworkElement { return (T)Window.FindName(id); }
@@ -47,8 +50,9 @@ namespace CollaViewer
             Get<FrameworkElement>(id).Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        public Viewer(string start)
+        public Viewer(string start, Settings saved = null)
         {
+            settings = saved ?? new Settings();
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
                 Window = (Window)XamlReader.Load(stream);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.ico"))
@@ -58,7 +62,9 @@ namespace CollaViewer
                     System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
                 Window.Icon = icon.Frames.Last();
             }
+            Theme.Apply(Window, Theme.IsDark(settings.Theme));
             list = Get<ListBox>("Notes");
+            strip = new PageStrip(Get<ListBox>("Pages"));
             folders = Get<TreeView>("Folders");
             folders.SelectedItemChanged += delegate
             {
@@ -77,7 +83,7 @@ namespace CollaViewer
             Button("OpenFile").Click += delegate { ChooseFile(); };
             Button("Refresh").Click += delegate { Refresh(); };
             Button("Library").Click += delegate { if (Directory.Exists(cloud)) Open(cloud); else ChooseFolder(); };
-            Button("Toggle").Click += delegate { Show("Sidebar", !Get<Border>("Sidebar").IsVisible); };
+            Button("Toggle").Click += delegate { ToggleSidebar(); };
             Button("Next").Click += delegate { Move(1); };
             Button("Previous").Click += delegate { Move(-1); };
             Button("FitPage").Click += delegate { SetFit(Fit.Page); };
@@ -90,11 +96,16 @@ namespace CollaViewer
             list.SelectionChanged += delegate
             {
                 var item = list.SelectedItem as Note;
-                if (!updating && item != null) Read(item, 0, false);
+                if (!updating && item != null) Read(item, settings.PageOf(item.PathName), false);
             };
             viewport.SizeChanged += delegate { if (mode != Fit.Manual) Layout(); };
             viewport.PreviewMouseWheel += delegate(object sender, MouseWheelEventArgs e)
             {
+                if (Keyboard.Modifiers == ModifierKeys.Shift)
+                {
+                    viewport.ScrollToHorizontalOffset(viewport.HorizontalOffset - e.Delta);
+                    e.Handled = true;
+                }
                 if (Keyboard.Modifiers != ModifierKeys.Control) return;
                 Zoom(e.Delta > 0 ? 1.2 : 1 / 1.2, e.GetPosition(viewport));
                 e.Handled = true;
@@ -106,6 +117,7 @@ namespace CollaViewer
                 drag = e.GetPosition(viewport);
                 dragX = viewport.HorizontalOffset;
                 dragY = viewport.VerticalOffset;
+                viewport.Focus();
                 sheet.CaptureMouse();
             };
             sheet.MouseMove += delegate(object sender, MouseEventArgs e)
@@ -129,19 +141,15 @@ namespace CollaViewer
                 paper.Clear();
                 if (monitor != null) monitor.Dispose();
             };
-            Window.Loaded += delegate { Open(start ?? (Directory.Exists(cloud) ? cloud : null)); };
+            SetUpActions();
+            Window.Loaded += delegate { Start(start); };
             Message("Opening notes…", "");
         }
 
         void ChooseFolder()
         {
-            using (var dialog = new System.Windows.Forms.FolderBrowserDialog())
-            {
-                dialog.Description = "Choose a CollaNote library or a .cnote folder";
-                dialog.ShowNewFolderButton = false;
-                dialog.SelectedPath = Directory.Exists(root) ? root : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-                if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK) Open(dialog.SelectedPath);
-            }
+            string path = FolderPicker.Show(Window, "Choose a CollaNote library or a .cnote folder", Directory.Exists(root) ? root : null);
+            if (path != null) Open(path);
         }
 
         void ChooseFile()
@@ -152,7 +160,7 @@ namespace CollaViewer
             if (dialog.ShowDialog(Window) == true) Open(dialog.FileName);
         }
 
-        void Open(string path)
+        void Open(string path, string note = null)
         {
             if (path != null)
             {
@@ -167,7 +175,7 @@ namespace CollaViewer
             missingSince = null;
             version = null;
             root = path;
-            active = null;
+            active = note;
             Message("Opening notes…", "");
             updating = true;
             search.Clear();
@@ -184,6 +192,8 @@ namespace CollaViewer
             Button("Library").ToolTip = cloud;
             Get<TextBlock>("Count").ToolTip = root;
             Show("Monitor", root != null);
+            Show("Welcome", root == null);
+            if (Directory.Exists(root) && !Note.IsPackage(root)) settings.Root = root;
             if (root != null)
             {
                 monitor = new LibraryMonitor(root, force => Refresh(true, force));
@@ -196,7 +206,7 @@ namespace CollaViewer
         {
             retrying = error != null;
             Text("LiveStatus", status);
-            Get<System.Windows.Shapes.Ellipse>("Indicator").Fill = retrying ? Brushes.DarkOrange : Brushes.SeaGreen;
+            Get<System.Windows.Shapes.Ellipse>("Indicator").SetResourceReference(System.Windows.Shapes.Shape.FillProperty, retrying ? "Busy" : "Good");
             Get<StackPanel>("Monitor").ToolTip = error ??
                 "Watching local files for changes. iCloud controls when iPad edits arrive on this PC.";
         }
@@ -303,6 +313,7 @@ namespace CollaViewer
             var folder = library.Folders[folderPath];
             var matches = library.Notes.Where(n => folder.Contains(n) &&
                 n.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
+            if (settings.SortByName) matches.Sort((a, b) => NaturalCompare(a.Name, b.Name));
             var selection = matches.FirstOrDefault(n => n.PathName == active) ?? matches.FirstOrDefault();
             updating = true;
             list.ItemsSource = matches;
@@ -327,10 +338,10 @@ namespace CollaViewer
             }
             list.ScrollIntoView(selection);
             bool same = selection.PathName == active && pageCount > 0;
-            if (reload || !same) Read(selection, same ? currentPage : 0, same);
+            if (reload || !same) Read(selection, same ? currentPage : settings.PageOf(selection.PathName), same);
         }
 
-        void Message(string heading, string detail)
+        void Message(string heading, string detail, bool opening = false)
         {
             ++loadId;
             loading = false;
@@ -343,6 +354,10 @@ namespace CollaViewer
             Show("Viewport", false);
             Show("Navigation", false);
             Get<StackPanel>("Tools").IsEnabled = false;
+            EditPage(false);
+            strip.Clear();
+            // Leave the column in place while the next note opens, so the page doesn't jump.
+            if (!opening) ShowPages();
         }
 
         async void Read(Note note, int index, bool preserve)
@@ -356,7 +371,7 @@ namespace CollaViewer
             }
             Text("TitleText", note.Name);
             Get<TextBlock>("TitleText").ToolTip = active;
-            if (!preserve) Message("Opening note…", "");
+            if (!preserve) Message("Opening note…", "", true);
             int id = ++loadId;
             loading = true;
             try
@@ -385,7 +400,9 @@ namespace CollaViewer
                 Show("Viewport", true);
                 Show("Navigation", true);
                 Get<StackPanel>("Tools").IsEnabled = true;
-                if (!preserve && mode == Fit.Manual) mode = Fit.Page;
+                strip.Show(active, page, observed);
+                ShowPages();
+                if (!preserve && mode == Fit.Manual) mode = SavedFit();
                 UpdatePageInfo();
                 resizing = true;
                 Window.UpdateLayout();
@@ -419,6 +436,8 @@ namespace CollaViewer
         {
             var page = paper.Page;
             Text("Number", "Page " + (currentPage + 1) + " of " + pageCount);
+            strip.Select(currentPage);
+            if (active != null) settings.Remember(active, currentPage);
             Button("Previous").IsEnabled = currentPage > 0;
             Button("Next").IsEnabled = currentPage + 1 < pageCount;
             bool readable = page != null && page.Error == null;
@@ -433,13 +452,17 @@ namespace CollaViewer
 
         void Move(int delta)
         {
-            int next = currentPage + delta;
+            GoTo(currentPage + delta);
+        }
+
+        void GoTo(int next)
+        {
             if (next < 0 || next >= pageCount) return;
             double offset = Math.Max(0, (viewport.ViewportHeight - paper.PageHeight) / 2);
             viewport.ScrollToVerticalOffset(24 + next * paper.Pitch - offset);
         }
 
-        void SetFit(Fit fit) { mode = fit; Layout(); }
+        void SetFit(Fit fit) { mode = fit; settings.Fit = fit.ToString(); Layout(); }
 
         void Layout()
         {
@@ -480,8 +503,9 @@ namespace CollaViewer
             foreach (Fit option in new[] { Fit.Ink, Fit.Width, Fit.Page })
             {
                 var b = Button("Fit" + option);
-                b.Background = option == fit ? new SolidColorBrush(Color.FromRgb(226, 238, 255)) : Brushes.Transparent;
-                b.Foreground = option == fit ? (Brush)Window.FindResource("Blue") : (Brush)Window.FindResource("Muted");
+                if (option == fit) b.SetResourceReference(Control.BackgroundProperty, "Selected");
+                else b.Background = Brushes.Transparent;
+                b.SetResourceReference(Control.ForegroundProperty, option == fit ? "SelectedText" : "Soft");
             }
             viewport.UpdateLayout();
             resizing = false;
@@ -500,32 +524,6 @@ namespace CollaViewer
             viewport.ScrollToHorizontalOffset(24 + position.X * paper.Scale / previous - anchor.X);
             viewport.ScrollToVerticalOffset(24 + index * paper.Pitch + localY * paper.Scale / previous - anchor.Y);
             UpdateVisiblePages();
-        }
-
-        void OnKey(object sender, KeyEventArgs e)
-        {
-            if (Keyboard.Modifiers == ModifierKeys.Control)
-            {
-                switch (e.Key)
-                {
-                    case Key.O: ChooseFile(); break;
-                    case Key.F: Show("Sidebar", true); search.Focus(); search.SelectAll(); break;
-                    case Key.B: Show("Sidebar", !Get<Border>("Sidebar").IsVisible); break;
-                    case Key.I: SetFit(Fit.Ink); break;
-                    case Key.D0: SetFit(Fit.Page); break;
-                    case Key.D1: Zoom(1 / paper.Scale); break;
-                    case Key.OemPlus: case Key.Add: Zoom(1.25); break;
-                    case Key.OemMinus: case Key.Subtract: Zoom(.8); break;
-                    default: return;
-                }
-            }
-            else if (e.Key == Key.O && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) ChooseFolder();
-            else if (e.Key == Key.F5) Refresh();
-            else if (e.Key == Key.Escape && search.IsFocused) search.Clear();
-            else if (e.Key == Key.PageDown) Move(1);
-            else if (e.Key == Key.PageUp) Move(-1);
-            else return;
-            e.Handled = true;
         }
 
         void EnableUpdates(Updates updates)
@@ -577,7 +575,7 @@ namespace CollaViewer
             var updates = Updates.ForUser();
             if (updates.Launch(args) || install.Start(args)) return;
             var app = new Application();
-            var viewer = new Viewer(args.Length == 0 ? null : args[0]);
+            var viewer = new Viewer(args.Length == 0 ? null : args[0], Settings.ForUser());
             viewer.EnableUpdates(updates);
             app.Run(viewer.Window);
         }

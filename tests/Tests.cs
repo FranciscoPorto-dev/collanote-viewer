@@ -13,7 +13,7 @@ using System.Windows.Media.Imaging;
 
 namespace CollaViewer
 {
-    static class Tests
+    static partial class Tests
     {
         static void Check(bool yes, string message)
         {
@@ -155,6 +155,7 @@ namespace CollaViewer
                 Check(File.ReadAllBytes(install.Target).SequenceEqual(File.ReadAllBytes(source)) && File.Exists(install.Shortcut), "Replacement is complete");
 
                 Directory.CreateDirectory(Path.Combine(home, "Updates", "1.0.0"));
+                File.WriteAllText(Path.Combine(home, Settings.FileName), "{}");
                 install.Remove();
                 using (var entry = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key))
                     Check(entry == null && !Directory.Exists(home) && !File.Exists(install.Shortcut) && File.Exists(Path.Combine(temp, "note")), "Uninstall removes only the app");
@@ -420,19 +421,31 @@ namespace CollaViewer
         [STAThread]
         public static int Main(string[] args)
         {
-            string temp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+            string group = args.Length == 0 ? "" : args[0], temp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+            Directory.CreateDirectory(temp);
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.Startup += async delegate
             {
                 try
                 {
-                    string note = TestFiles(temp);
-                    await TestUpdates(temp);
-                    TestInstall(Directory.CreateDirectory(Path.Combine(temp, "Install")).FullName);
-                    await TestLiveUpdates(temp, note);
-                    await TestWindow(note, false);
-                    await TestFolders(Path.Combine(temp, "Folders"));
-                    if (args.Length != 0 && !string.IsNullOrEmpty(args[0])) await TestWindow(args[0], true);
+                    // Each group runs in its own process and folder, so build.ps1 can run them together.
+                    switch (group)
+                    {
+                        case "app":
+                            await TestUpdates(temp);
+                            TestInstall(Directory.CreateDirectory(Path.Combine(temp, "Install")).FullName);
+                            TestSettings(temp);
+                            TestThemes();
+                            break;
+                        case "live": await TestLiveUpdates(temp, TestFiles(temp)); break;
+                        case "window": await TestWindow(TestFiles(temp), false); break;
+                        case "folders": await TestFolders(Path.Combine(temp, "Folders")); break;
+                        case "pdf": TestInk(); TestPdf(temp); await TestPdfWindow(temp); break;
+                        case "export": await TestExport(temp); break;
+                        case "navigation": await TestNavigation(temp); break;
+                        case "sample": await TestWindow(args[1], true); break;
+                        default: throw new ArgumentException("Unknown test group: " + group);
+                    }
                     app.Shutdown(0);
                 }
                 catch (Exception ex) { Console.Error.WriteLine(ex); app.Shutdown(1); }
