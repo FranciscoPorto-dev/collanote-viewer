@@ -5,6 +5,8 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace CollaViewer
 {
@@ -15,8 +17,10 @@ namespace CollaViewer
         readonly Dictionary<int, NotebookPage> pages = new Dictionary<int, NotebookPage>();
         readonly HashSet<int> stale = new HashSet<int>();
         readonly HashSet<int> failed = new HashSet<int>();
-        static readonly Pen GridPen = new Pen(new SolidColorBrush(Color.FromRgb(211, 215, 220)), 1);
-        StreamGeometry crosses;
+        readonly Dictionary<int, Sheet> sheets = new Dictionary<int, Sheet>();
+        readonly DispatcherTimer settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+        int shownFirst, shownLast;
+        bool painting;
         string path;
         int first, last, generation;
         bool fetching;
@@ -30,6 +34,19 @@ namespace CollaViewer
         public NotebookPage Page { get { return At(Current); } }
         public bool NeedsRetry { get { return failed.Count > 0; } }
 
+        sealed class Sheet
+        {
+            public PdfSource Source;
+            public int Width;
+            public BitmapSource Image;
+        }
+
+        public PaperView()
+        {
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
+            settle.Tick += delegate { settle.Stop(); Paint(); };
+        }
+
         public NotebookPage At(int index)
         {
             NotebookPage page;
@@ -42,6 +59,8 @@ namespace CollaViewer
             pages.Clear();
             stale.Clear();
             failed.Clear();
+            sheets.Clear();
+            settle.Stop();
             Total = Current = 0;
             fetching = false;
             InvalidateVisual();
@@ -55,7 +74,6 @@ namespace CollaViewer
             if (Total == 0) Current = page.Index;
             Total = page.Total;
             Current = Math.Min(Current, Total - 1);
-            if (Paper != page.Paper) crosses = null;
             Paper = page.Paper;
             stale.Clear();
             failed.Clear();
@@ -68,6 +86,8 @@ namespace CollaViewer
         {
             var previous = At(page.Index);
             stale.Remove(page.Index);
+            Sheet sheet;
+            if (sheets.TryGetValue(page.Index, out sheet) && sheet.Image == null) sheets.Remove(page.Index);
             if (page.Error != null) failed.Add(page.Index);
             if (page.Error != null && previous != null && previous.Error == null &&
                 previous.SourceName == page.SourceName && previous.Total == page.Total)
@@ -77,6 +97,7 @@ namespace CollaViewer
 
         public void Resize(double scale)
         {
+            if (Scale != scale && sheets.Count > 0) { settle.Stop(); settle.Start(); }
             Scale = scale;
             Width = Paper.Width * scale;
             Height = Total * Pitch - Gap;
@@ -94,8 +115,10 @@ namespace CollaViewer
             int center = IndexAt(top + height / 2);
             if (top <= 0) center = 0;
             else if (top + height >= Height) center = Total - 1;
-            int start = Math.Max(0, IndexAt(top) - 1);
-            int end = Math.Min(Total - 1, IndexAt(top + height) + 1);
+            shownFirst = IndexAt(top);
+            shownLast = IndexAt(top + height);
+            int start = Math.Max(0, shownFirst - 1);
+            int end = Math.Min(Total - 1, shownLast + 1);
             if (start != first || end != last) InvalidateVisual();
             first = start;
             last = end;
@@ -106,12 +129,14 @@ namespace CollaViewer
                 failed.Remove(i);
                 InvalidateVisual();
             }
+            foreach (int i in sheets.Keys.Where(i => i < first || i > last).ToList()) sheets.Remove(i);
             if (Current != center)
             {
                 Current = center;
                 Changed();
             }
             if (!fetching) Fetch();
+            Paint();
         }
 
         // Re-evaluate the range after each load so a scrollbar jump can't queue
@@ -140,30 +165,73 @@ namespace CollaViewer
                 Store(page);
                 InvalidateVisual();
                 Changed();
+                Paint();
             }
             fetching = false;
         }
 
-        // The small square-cross template has 29 columns on a 1050-unit sheet.
-        // Keep its spacing fixed in paper coordinates as the user zooms.
-        Geometry CrossGrid()
+        double Dpi { get { return VisualTreeHelper.GetDpi(this).PixelsPerDip; } }
+
+        // Render PDF pages at screen resolution once zooming settles. Neighbors stay
+        // small in memory until they scroll into view.
+        int WantedWidth(int index)
         {
-            if (crosses != null) return crosses;
-            const double pitch = 34.45;
-            var geometry = new StreamGeometry();
-            using (var ctx = geometry.Open())
+            bool visible = index >= shownFirst && index <= shownLast;
+            return (int)Math.Ceiling(Paper.Width * PageArt.Limit(Paper, Scale * Dpi, visible ? 16000000 : 2000000));
+        }
+
+        bool NeedsSheet(int index)
+        {
+            var page = At(index);
+            if (page == null || page.Pdf == null || page.Error != null) return false;
+            Sheet sheet;
+            if (!sheets.TryGetValue(index, out sheet) || !sheet.Source.Same(page.Pdf)) return true;
+            int wanted = WantedWidth(index);
+            return sheet.Image != null && (wanted > sheet.Width * 1.02 || wanted < sheet.Width * .4);
+        }
+
+        async void Paint()
+        {
+            if (painting || settle.IsEnabled) return;
+            int id = generation;
+            painting = true;
+            while (!settle.IsEnabled)
             {
-                for (double y = Paper.Height / 2 % pitch + pitch; y < Paper.Height - pitch; y += pitch)
-                for (double x = Paper.Width / 2 % pitch + pitch; x < Paper.Width - pitch; x += pitch)
+                int next = -1;
+                for (int i = first; i <= last; i++)
+                    if (NeedsSheet(i) && (next < 0 || Math.Abs(i - Current) < Math.Abs(next - Current))) next = i;
+                if (next < 0) break;
+                var page = At(next);
+                var sheet = new Sheet { Source = page.Pdf, Width = WantedWidth(next) };
+                string problem = null;
+                try { sheet.Image = await Task.Run(() => PageArt.Sheet(page, sheet.Width / page.Paper.Width)); }
+                catch (Exception ex) { problem = "The PDF behind this page couldn’t be drawn. " + ex.Message; }
+                if (id != generation)
                 {
-                    ctx.BeginFigure(new Point(x - 4, y), false, false);
-                    ctx.LineTo(new Point(x + 4, y), true, false);
-                    ctx.BeginFigure(new Point(x, y - 4), false, false);
-                    ctx.LineTo(new Point(x, y + 4), true, false);
+                    // Another document took over. Its own pass starts below.
+                    id = generation;
+                    continue;
                 }
+                if (next < first || next > last || At(next) == null || !sheet.Source.Same(At(next).Pdf)) continue;
+                sheets[next] = sheet;
+                if (problem != null) At(next).Warning = problem;
+                InvalidateVisual();
+                if (problem != null) Changed();
             }
-            geometry.Freeze();
-            return crosses = geometry;
+            painting = false;
+        }
+
+        // True once every visible page shows its PDF background.
+        public bool Painted
+        {
+            get { return !painting && !settle.IsEnabled && !Enumerable.Range(first, Math.Max(0, last - first + 1)).Any(NeedsSheet); }
+        }
+
+        protected override void OnDpiChanged(DpiScale before, DpiScale after)
+        {
+            base.OnDpiChanged(before, after);
+            InvalidateVisual();
+            Paint();
         }
 
         protected override void OnRender(DrawingContext dc)
@@ -186,9 +254,8 @@ namespace CollaViewer
                 else
                 {
                     dc.PushTransform(new MatrixTransform(Scale, 0, 0, Scale, 0, rect.Y));
-                    if (page.Template == "Gray Squarecross S" && Paper.Width * Paper.Height <= 20000000)
-                        dc.DrawGeometry(null, GridPen, CrossGrid());
-                    dc.DrawDrawing(page.Ink.Lines);
+                    Sheet sheet;
+                    PageArt.Draw(dc, page, sheets.TryGetValue(i, out sheet) ? sheet.Image : null);
                     dc.Pop();
                 }
                 dc.Pop();

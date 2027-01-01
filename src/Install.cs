@@ -124,6 +124,7 @@ namespace CollaViewer
             string updates = Path.Combine(home, "Updates");
             if (Directory.Exists(updates)) Directory.Delete(updates, true);
             foreach (string extra in new[] { ".old", ".new" }) File.Delete(Target + extra);
+            File.Delete(Path.Combine(home, Settings.FileName));
             if (File.Exists(Target))
             {
                 try { File.Delete(Target); }

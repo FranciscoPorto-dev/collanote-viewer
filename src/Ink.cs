@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Media;
 
@@ -85,13 +87,15 @@ namespace CollaViewer
         public int Count { get; private set; }
         int points;
 
-        static Point ReadPoint(Wire input)
+        static Point ReadPoint(Wire input, out double width)
         {
             double x = 0, y = 0;
+            width = 0;
             while (input.Next())
             {
                 if (input.Field == 1) x = input.Number();
                 else if (input.Field == 2) y = input.Number();
+                else if (input.Field == 3) width = input.Number();
                 else input.Skip();
             }
             return new Point(x, y);
@@ -111,44 +115,79 @@ namespace CollaViewer
 
         void ReadStroke(Wire input)
         {
-            var path = new StreamGeometry();
+            var path = new List<Point>();
+            var widths = new List<double>();
             Color color = Colors.Black;
             double width = 2;
-            Point first = new Point();
-            int n = 0;
-            using (var ctx = path.Open())
+            while (input.Next())
             {
-                while (input.Next())
+                if (input.Field == 2)
                 {
-                    if (input.Field == 2)
-                    {
-                        if (++points > 3000000) throw new InvalidDataException("Too many ink points on one page.");
-                        var point = ReadPoint(input.Message());
-                        if (n++ == 0) ctx.BeginFigure(first = point, false, false);
-                        else ctx.LineTo(point, true, true);
-                    }
-                    else if (input.Field == 3)
-                    {
-                        var style = input.Message();
-                        while (style.Next())
-                        {
-                            if (style.Field == 1) width = style.Number();
-                            else if (style.Field == 2) color = ReadColor(style.Message());
-                            else style.Skip();
-                        }
-                    }
-                    else input.Skip();
+                    if (++points > 3000000) throw new InvalidDataException("Too many ink points on one page.");
+                    double w;
+                    path.Add(ReadPoint(input.Message(), out w));
+                    widths.Add(w);
                 }
+                else if (input.Field == 3)
+                {
+                    var style = input.Message();
+                    while (style.Next())
+                    {
+                        if (style.Field == 1) width = style.Number();
+                        else if (style.Field == 2) color = ReadColor(style.Message());
+                        else style.Skip();
+                    }
+                }
+                else input.Skip();
             }
-            if (n == 0) return;
+            if (path.Count == 0) return;
             if (++Count > 150000) throw new InvalidDataException("Too many strokes on one page.");
             var brush = new SolidColorBrush(color);
             width = Math.Max(0.25, Math.Min(width, 512));
-            var pen = new Pen(brush, width) { LineJoin = PenLineJoin.Round,
-                StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-            Lines.Children.Add(n == 1
-                ? new GeometryDrawing(brush, null, new EllipseGeometry(first, width / 2, width / 2))
-                : new GeometryDrawing(null, pen, path));
+            if (path.Count == 1)
+                Lines.Children.Add(new GeometryDrawing(brush, null, new EllipseGeometry(path[0], width / 2, width / 2)));
+            // Every point saves its own width. Most pens repeat one value, which a single line draws best.
+            else if (widths.Min() > 0 && widths.Max() <= 512 && widths.Max() - widths.Min() > .01)
+                Lines.Children.Add(new GeometryDrawing(brush, null, Outline(path, widths)));
+            else
+            {
+                var line = new StreamGeometry();
+                using (var ctx = line.Open())
+                {
+                    ctx.BeginFigure(path[0], false, false);
+                    ctx.PolyLineTo(path.Skip(1).ToList(), true, true);
+                }
+                Lines.Children.Add(new GeometryDrawing(null, new Pen(brush, width) { LineJoin = PenLineJoin.Round,
+                    StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, line));
+            }
+        }
+
+        // One filled shape, so a translucent stroke doesn't darken where its segments overlap.
+        static Geometry Outline(List<Point> path, List<double> widths)
+        {
+            var shape = new StreamGeometry { FillRule = FillRule.Nonzero };
+            using (var ctx = shape.Open())
+            {
+                for (int i = 0; i < path.Count; i++)
+                {
+                    double r = widths[i] / 2;
+                    var p = path[i];
+                    ctx.BeginFigure(new Point(p.X + r, p.Y), true, true);
+                    ctx.ArcTo(new Point(p.X - r, p.Y), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
+                    ctx.ArcTo(new Point(p.X + r, p.Y), new Size(r, r), 0, false, SweepDirection.Clockwise, true, false);
+                    if (i == 0) continue;
+                    var q = path[i - 1];
+                    var along = p - q;
+                    if (along.Length < .001) continue;
+                    along.Normalize();
+                    var side = new Vector(-along.Y, along.X);
+                    double s = widths[i - 1] / 2;
+                    // Same winding as the circles, so overlaps stay filled.
+                    ctx.BeginFigure(q - side * s, true, true);
+                    ctx.PolyLineTo(new[] { p - side * r, p + side * r, q + side * s }, true, false);
+                }
+            }
+            return shape;
         }
 
         public void Add(string block)

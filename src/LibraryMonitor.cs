@@ -107,6 +107,7 @@ namespace CollaViewer
         static bool IsNoteFile(string name)
         {
             return name.EndsWith(".cpage", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("basenote.cdat", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("manifest.cnm", StringComparison.OrdinalIgnoreCase);
         }
